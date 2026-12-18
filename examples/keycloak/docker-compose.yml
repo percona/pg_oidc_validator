@@ -26,7 +26,7 @@ services:
       start_period: 30s
 
   postgres:
-    image: docker.io/postgres:18
+    image: docker.io/debian:13
     environment:
       POSTGRES_HOST_AUTH_METHOD: trust
     volumes:
@@ -40,44 +40,46 @@ services:
       - bash
       - -c
       - |
+        set -e
+
         apt-get update -qq
-        apt-get install -y -qq ca-certificates curl libcurl4 wget
+        apt-get install -y -qq ca-certificates curl
         update-ca-certificates
 
-        wget -q https://github.com/Percona-Lab/pg_oidc_validator/releases/download/latest/pg-oidc-validator-pgdg18.deb
-        dpkg -i pg-oidc-validator-pgdg18.deb
-        rm pg-oidc-validator-pgdg18.deb
+        curl -fsSL https://download.opensuse.org/repositories/isv:/percona:/ppg:/devel:/19/Debian_13/Release.key -o /etc/apt/keyrings/isv_percona_ppg_devel_19.asc
 
-        mkdir -p /etc/postgresql/conf.d /docker-entrypoint-initdb.d
+        cat > /etc/apt/sources.list.d/isv_percona_ppg_devel_19.sources <<EOF
+        Types: deb
+        URIs: https://download.opensuse.org/repositories/isv:/percona:/ppg:/devel:/19/Debian_13/
+        Suites: /
+        Signed-By: /etc/apt/keyrings/isv_percona_ppg_devel_19.asc
+        EOF
 
-        cat > /etc/postgresql/conf.d/oauth.conf <<'EOF'
+        apt-get update -qq
+        apt-get install -y -qq percona-pg-oidc-validator19
+
+        cat > /etc/postgresql/19/main/conf.d/oauth.conf <<'EOF'
         listen_addresses = '*'
         oauth_validator_libraries = 'pg_oidc_validator'
         pg_oidc_validator.authn_field = 'email'
         EOF
 
-        cat > /tmp/pg_hba.conf <<'EOF'
+        cat > /etc/postgresql/19/main/pg_hba.conf <<'EOF'
         host all all 0.0.0.0/0 oauth scope="email pgscope",issuer=https://keycloak:8443/realms/pgrealm,map=emap
         local all all trust
         host all all 127.0.0.1/32 trust
         host all all ::1/128 trust
         EOF
 
-        cat > /tmp/pg_ident.conf <<'EOF'
+        cat > /etc/postgresql/19/main/pg_ident.conf <<EOF
         emap  testuser@example.com  testuser
         EOF
 
-        cat > /docker-entrypoint-initdb.d/create-testuser.sh <<'EOF'
-        #!/bin/bash
-        set -e
-        psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" <<-EOSQL
-          CREATE ROLE testuser LOGIN SUPERUSER;
-        EOSQL
+        su postgres -c '/lib/postgresql/19/bin/postgres --single -D /etc/postgresql/19/main' <<EOF
+        CREATE ROLE testuser LOGIN SUPERUSER;
         EOF
 
-        chmod +x /docker-entrypoint-initdb.d/create-testuser.sh
-
-        exec docker-entrypoint.sh postgres -c hba_file=/tmp/pg_hba.conf -c ident_file=/tmp/pg_ident.conf -c config_file=/etc/postgresql/conf.d/oauth.conf
+        exec su postgres -c '/lib/postgresql/19/bin/postgres -D /etc/postgresql/19/main'
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres"]
       interval: 5s
